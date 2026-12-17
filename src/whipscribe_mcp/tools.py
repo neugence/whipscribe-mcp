@@ -52,7 +52,7 @@ _BACKEND_STATUS_MAP: dict[str, JobStatus] = {
     "error": "failed",
 }
 
-DEFAULT_POLL_INTERVAL_SECONDS = 3.0
+DEFAULT_POLL_INTERVAL_SECONDS = 7.0
 DEFAULT_POLL_TIMEOUT_SECONDS = 600.0
 PREVIEW_LENGTH = 300
 TRANSCRIPT_VIEW_URL = "https://whipscribe.com/view?id={job_id}"
@@ -155,18 +155,47 @@ def _poll_interval_seconds() -> float:
         return DEFAULT_POLL_INTERVAL_SECONDS
 
 
+# A status read that fails for one of these is a reason to wait, not a failed recording: the
+# recording was already accepted. `rate_limited` is the one that happened: a free key allows 10
+# requests a minute, the loop read every 3 s, and a recording that had finished was reported as
+# rate limited 65 s after the call began (hosted server, 2026-12-14).
+_POLL_WAIT_ERRORS = frozenset({"rate_limited", "network_error", "server_error"})
+MAX_POLL_INTERVAL_SECONDS = 15.0
+
+
 async def _poll_until_done(
     client: WhipscribeClient,
     job_id: str,
     cache: JobCache | None,
     claim_token: str | None = None,
 ) -> tuple[JobStatus, dict[str, Any]]:
-    """Poll ``get_job_status`` until terminal or until the poll timeout elapses."""
+    """Poll ``get_job_status`` until terminal or until the poll timeout elapses.
+
+    The wait between reads starts at the configured interval and doubles after a read that was
+    refused or lost (to ``MAX_POLL_INTERVAL_SECONDS``); it returns to the configured interval on
+    the next good read. A refused read never ends the call: at the deadline the last known
+    status is returned with the job id, so the caller can fetch the result later.
+    """
     deadline = time.monotonic() + _poll_timeout_seconds()
     interval = _poll_interval_seconds()
+    wait = interval
+    status: JobStatus = "queued"
+    payload: dict[str, Any] = {}
 
     while True:
-        payload = await client.get_job_status(job_id, claim_token=claim_token)
+        try:
+            payload = await client.get_job_status(job_id, claim_token=claim_token)
+        except ToolError as exc:
+            if exc.code not in _POLL_WAIT_ERRORS:
+                raise
+            log.warning("job_status_poll_waiting", error_code=exc.code)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return status, payload
+            wait = min(max(wait * 2, interval), MAX_POLL_INTERVAL_SECONDS)
+            await asyncio.sleep(min(wait, remaining))
+            continue
+        wait = interval
         status = _normalize_status(payload.get("status"))
 
         if cache is not None:

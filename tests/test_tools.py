@@ -131,3 +131,64 @@ class TestListRecentJobsValidation:
         result = await tools.list_recent_jobs("not-an-int", cache=None)  # type: ignore[arg-type]
         assert result["ok"] is False
         assert result["error"]["code"] == "invalid_input"  # type: ignore[index]
+
+
+class _PollingBackend:
+    """Accepts the submit, then refuses status reads until ``refused`` have been made."""
+
+    def __init__(self, refused: int, final: str = "done") -> None:
+        self.refused, self.final, self.reads = refused, final, 0
+
+    async def submit_url(self, url: str, **_kw: Any) -> dict[str, Any]:
+        return {"job_id": "job-1", "status": "queued"}
+
+    async def get_job_status(self, job_id: str, claim_token: str | None = None) -> dict[str, Any]:
+        self.reads += 1
+        if self.reads <= self.refused:
+            raise tools.ToolError("rate_limited", "Too many requests.", retryable=True)
+        return {"job_id": job_id, "status": self.final, "audio_duration_seconds": 1568.3}
+
+    async def get_transcript(self, job_id: str, **_kw: Any) -> str:
+        return "Hello and welcome."
+
+
+class TestPollSurvivesRefusedReads:
+    """A free key allows 10 requests a minute. The loop read every 3 s; the tenth read was
+    refused and the tool answered rate_limited for a recording that had finished (2026-12-14)."""
+
+    @pytest.mark.asyncio
+    async def test_refused_read_then_done_is_a_transcript(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WHIPSCRIBE_MCP_POLL_INTERVAL_SECONDS", "0.5")
+        monkeypatch.setattr(tools, "MAX_POLL_INTERVAL_SECONDS", 0.5)
+        backend = _PollingBackend(refused=2)
+        result = await tools.transcribe_url("https://example.com/a.mp3", client=backend)  # type: ignore[arg-type]
+        assert result["ok"] is True
+        assert result["status"] == "done" and result["job_id"] == "job-1"
+
+    @pytest.mark.asyncio
+    async def test_refused_until_the_deadline_returns_the_job_not_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WHIPSCRIBE_MCP_POLL_INTERVAL_SECONDS", "0.5")
+        monkeypatch.setenv("WHIPSCRIBE_MCP_POLL_TIMEOUT_SECONDS", "1")
+        monkeypatch.setattr(tools, "MAX_POLL_INTERVAL_SECONDS", 0.5)
+        backend = _PollingBackend(refused=99)
+        result = await tools.transcribe_url("https://example.com/a.mp3", client=backend)  # type: ignore[arg-type]
+        assert result["ok"] is True
+        assert result["job_id"] == "job-1" and result["status"] == "queued"
+
+    @pytest.mark.asyncio
+    async def test_an_auth_error_on_a_read_still_fails(self) -> None:
+        backend = _PollingBackend(refused=0)
+
+        async def _denied(job_id: str, claim_token: str | None = None) -> dict[str, Any]:
+            raise tools.ToolError("auth_invalid", "Key revoked.", retryable=False)
+
+        backend.get_job_status = _denied  # type: ignore[method-assign]
+        result = await tools.transcribe_url("https://example.com/a.mp3", client=backend)  # type: ignore[arg-type]
+        assert result["ok"] is False and result["error"]["code"] == "auth_invalid"
+
+    def test_default_interval_fits_a_free_keys_ten_a_minute(self) -> None:
+        assert 60 / tools.DEFAULT_POLL_INTERVAL_SECONDS + 1 <= 10
