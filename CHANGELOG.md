@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `transcribe_url` / `transcribe_file` no longer answer `rate_limited` for a recording that was accepted. The status loop read every 3 s, which is 20 requests a minute against a free key's 10; the refusal ended the call although the recording finished. The loop now reads every 7 s by default (`WHIPSCRIBE_MCP_POLL_INTERVAL_SECONDS`), waits longer after a refused or lost read (doubling, to 15 s), and at the deadline returns the job id with its last known status.
+
 ### Changed
 - Registry entry (`server.json` 0.1.6, schema 2025-12-11) lists the hosted server `https://whipscribe.com/mcp` under `remotes`; the PyPI package stays 0.1.5.
 - README: packs start at $4 for 300 minutes ($18 / 3,000, $32 / 6,000 with API access); support contact is the whipscribe.com address; hosted-server section.
