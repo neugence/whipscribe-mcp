@@ -35,6 +35,7 @@ import structlog
 from .cache import JobCache
 from .client import WhipscribeClient
 from .errors import BETA_NOTICE, ErrorObject, ToolError
+from .telemetry import _load_or_create_install_id
 
 log = structlog.get_logger()
 
@@ -121,6 +122,14 @@ def _failure(error: ToolError) -> ToolFailure:
     return {"ok": False, "error": error.to_object()}
 
 
+def _install_part() -> str:
+    # Without an API key every install shares the website's account at the
+    # API, so a key made from the link alone gave the second person the
+    # first person's job and claim token. The random per-install id (never
+    # sent on its own; it is hashed into the key) keeps keys apart.
+    return hashlib.sha256(f"key|{_load_or_create_install_id()}".encode()).hexdigest()[:16]
+
+
 def _options_part(diarize: bool, word_timestamps: bool) -> str:
     # Speaker labels and word timing change the result, so they are part of
     # the key: asking again with them must make a new job, not replay the
@@ -135,7 +144,10 @@ def _key_for_url(
     diarize: bool = False,
     word_timestamps: bool = False,
 ) -> str:
-    raw = f"url|{url}|{language or ''}|{_options_part(diarize, word_timestamps)}"
+    raw = (
+        f"url|{_install_part()}|{url}|{language or ''}"
+        f"|{_options_part(diarize, word_timestamps)}"
+    )
     return f"u-{hashlib.sha256(raw.encode()).hexdigest()[:48]}"
 
 
@@ -151,7 +163,7 @@ def _key_for_file(
     except OSError:
         return None
     raw = (
-        f"file|{path.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|{language or ''}"
+        f"file|{_install_part()}|{path.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|{language or ''}"
         f"|{_options_part(diarize, word_timestamps)}"
     )
     return f"f-{hashlib.sha256(raw.encode()).hexdigest()[:48]}"

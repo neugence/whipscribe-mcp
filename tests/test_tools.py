@@ -214,3 +214,39 @@ class TestRepeatWithOptionsMakesNewJob:
         first = await tools.transcribe_url("https://example.com/a.mp3", client=client)  # type: ignore[arg-type]
         again = await tools.transcribe_url("https://example.com/a.mp3", client=client)  # type: ignore[arg-type]
         assert first["job_id"] == again["job_id"]  # type: ignore[typeddict-item]
+
+
+class TestKeyIsPerInstall:
+    """Without an API key all installs share one account at the API: same link, different person."""
+
+    def test_url_key_differs_between_installs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path / "first"))
+        first = _key_for_url("https://example.com/a.mp3", None)
+        assert first == _key_for_url("https://example.com/a.mp3", None)
+        monkeypatch.setenv("HOME", str(tmp_path / "second"))
+        assert _key_for_url("https://example.com/a.mp3", None) != first
+
+    def test_file_key_differs_between_installs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = tmp_path / "a.mp3"
+        path.write_bytes(b"x")
+        monkeypatch.setenv("HOME", str(tmp_path / "first"))
+        first = _key_for_file(path, None)
+        monkeypatch.setenv("HOME", str(tmp_path / "second"))
+        assert _key_for_file(path, None) != first
+
+    @pytest.mark.asyncio
+    async def test_second_person_gets_own_job_and_claim_token(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from whipscribe_mcp.cache import JobCache
+
+        client = _ReplayClient()  # one shared account, as the website key is
+        monkeypatch.setenv("HOME", str(tmp_path / "first"))
+        async with JobCache(tmp_path / "first.db") as cache:
+            first = await tools.transcribe_url("https://example.com/a.mp3", client=client, cache=cache)  # type: ignore[arg-type]
+        monkeypatch.setenv("HOME", str(tmp_path / "second"))
+        async with JobCache(tmp_path / "second.db") as cache:
+            second = await tools.transcribe_url("https://example.com/a.mp3", client=client, cache=cache)  # type: ignore[arg-type]
+            token = await cache.get_claim_token(second["job_id"])  # type: ignore[typeddict-item]
+        assert first["job_id"] != second["job_id"]  # type: ignore[typeddict-item]
+        assert token == f"claim-{second['job_id']}"  # type: ignore[typeddict-item]
