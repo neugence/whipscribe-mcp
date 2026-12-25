@@ -66,6 +66,9 @@ class ToolSuccess(TypedDict, total=False):
     transcript_preview: str
     url_to_full: str
     duration_sec: float
+    transcript_file: str
+    size_bytes: int
+    note: str
     beta_notice: str
 
 
@@ -112,6 +115,16 @@ def _build_preview(text: str) -> str:
     if len(collapsed) <= PREVIEW_LENGTH:
         return collapsed
     return collapsed[: PREVIEW_LENGTH - 1].rstrip() + "…"
+
+
+def _save_transcript_file(job_id: str, format: str, body: bytes) -> tuple[str, int]:
+    """Write a binary transcript under ``~/.whipscribe-mcp/transcripts``."""
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", job_id)[:128] or "job"
+    folder = Path.home() / ".whipscribe-mcp" / "transcripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{safe_id}.{format}"
+    target.write_bytes(body)
+    return str(target), len(body)
 
 
 def _view_url(job_id: str) -> str:
@@ -507,7 +520,20 @@ async def get_transcript(
         return _failure(exc)
 
     preview = ""
-    if isinstance(body, str):
+    saved: tuple[str, int] | None = None
+    if isinstance(body, bytes):
+        # Binary document (docx): no text preview; save it and say where.
+        try:
+            saved = _save_transcript_file(job_id.strip(), format, body)
+        except OSError as exc:
+            return _failure(
+                ToolError(
+                    "server_error",
+                    f"Could not save the {format} file: {exc.__class__.__name__}",
+                    retryable=True,
+                )
+            )
+    elif isinstance(body, str):
         preview = _build_preview(body)
     elif isinstance(body, dict):
         # JSON transcripts: pull the top-level ``text`` field if present,
@@ -525,6 +551,12 @@ async def get_transcript(
     }
     if preview:
         success["transcript_preview"] = preview
+    if saved is not None:
+        success["transcript_file"], success["size_bytes"] = saved
+        success["note"] = (
+            f"{format} is a binary document, so there is no text preview. "
+            "It is saved at transcript_file; use format txt for the text."
+        )
     return success
 
 

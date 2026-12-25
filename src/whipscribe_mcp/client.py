@@ -88,6 +88,10 @@ _BACKEND_CODE_MAP: dict[str, ErrorCode] = {
 }
 
 
+# Transcript formats the API returns as binary documents, not text.
+BINARY_TRANSCRIPT_FORMATS = frozenset({"docx"})
+
+
 def generate_idempotency_key() -> str:
     """Return a fresh UUIDv4-derived idempotency key.
 
@@ -658,7 +662,7 @@ class WhipscribeClient:
         *,
         format: TranscriptFormat = "txt",
         claim_token: str | None = None,
-    ) -> dict[str, Any] | str:
+    ) -> dict[str, Any] | str | bytes:
         """Download a transcript (``GET /jobs/{job_id}/result``).
 
         Args:
@@ -671,8 +675,9 @@ class WhipscribeClient:
                 ``WHIPSCRIBE_API_KEY``); see :meth:`get_job_status`.
 
         Returns:
-            For ``format="json"`` a decoded ``dict``. For all other
-            formats the raw transcript text as a ``str``. The transcript
+            For ``format="json"`` a decoded ``dict``. For ``docx`` (a
+            binary document) the raw ``bytes``. For all other formats the
+            raw transcript text as a ``str``. The transcript
             body is returned to the caller but is never logged.
 
         Raises:
@@ -701,7 +706,10 @@ class WhipscribeClient:
                     retryable=True,
                 )
             return result
-        # For txt/srt/vtt/docx the endpoint returns plain/binary text.
+        if format in BINARY_TRANSCRIPT_FORMATS:
+            # A zip document: decoding it as text gives garbage.
+            return response.content
+        # For txt/srt/vtt the endpoint returns plain text.
         return response.text
 
     async def list_jobs(self, *, limit: int = 10) -> list[dict[str, Any]]:
@@ -869,5 +877,6 @@ __all__ = [
     "Tier",
     "TranscriptFormat",
     "WhipscribeClient",
+    "BINARY_TRANSCRIPT_FORMATS",
     "generate_idempotency_key",
 ]

@@ -250,3 +250,59 @@ class TestKeyIsPerInstall:
             token = await cache.get_claim_token(second["job_id"])  # type: ignore[typeddict-item]
         assert first["job_id"] != second["job_id"]  # type: ignore[typeddict-item]
         assert token == f"claim-{second['job_id']}"  # type: ignore[typeddict-item]
+
+
+def _docx_bytes() -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "<w:document>Hello and welcome.</w:document>")
+    return buf.getvalue()
+
+
+class TestBinaryTranscriptHasNoTextPreview:
+    @pytest.mark.asyncio
+    async def test_client_returns_bytes_for_docx(self) -> None:
+        import httpx
+
+        from whipscribe_mcp.client import WhipscribeClient
+
+        body = _docx_bytes()
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body))
+        async with WhipscribeClient(api_base="https://example.local/v1") as client:
+            await client._client.aclose()
+            client._client = httpx.AsyncClient(base_url="https://example.local/v1", transport=transport)
+            result = await client.get_transcript("job1", format="docx")
+        assert result == body
+
+    @pytest.mark.asyncio
+    async def test_docx_gives_note_and_saved_file(self, tmp_path: Path) -> None:
+        client = _ReplayClient()
+        body = _docx_bytes()
+        client.transcripts["job-1"] = body
+        result = await tools.get_transcript("job-1", client=client, format="docx")  # type: ignore[arg-type]
+        assert result["ok"] is True
+        assert "transcript_preview" not in result
+        assert "binary" in result["note"]  # type: ignore[typeddict-item]
+        assert result["size_bytes"] == len(body)  # type: ignore[typeddict-item]
+        saved = Path(result["transcript_file"])  # type: ignore[typeddict-item]
+        assert saved.read_bytes() == body
+        assert saved.parent == tmp_path / ".whipscribe-mcp" / "transcripts"
+
+    @pytest.mark.asyncio
+    async def test_saved_name_cannot_leave_the_folder(self, tmp_path: Path) -> None:
+        client = _ReplayClient()
+        client.transcripts["../../evil"] = _docx_bytes()
+        result = await tools.get_transcript("../../evil", client=client, format="docx")  # type: ignore[arg-type]
+        saved = Path(result["transcript_file"])  # type: ignore[typeddict-item]
+        assert saved.parent == tmp_path / ".whipscribe-mcp" / "transcripts"
+
+    @pytest.mark.asyncio
+    async def test_txt_still_previews(self) -> None:
+        client = _ReplayClient()
+        result = await tools.get_transcript("job-1", client=client, format="txt")  # type: ignore[arg-type]
+        assert result["transcript_preview"] == "Hello and welcome."  # type: ignore[typeddict-item]
+        assert "transcript_file" not in result
