@@ -131,3 +131,86 @@ class TestListRecentJobsValidation:
         result = await tools.list_recent_jobs("not-an-int", cache=None)  # type: ignore[arg-type]
         assert result["ok"] is False
         assert result["error"]["code"] == "invalid_input"  # type: ignore[index]
+
+
+class _ReplayClient:
+    """Stand-in for WhipscribeClient that replays by Idempotency-Key, as the API does."""
+
+    def __init__(self, statuses: dict[str, str] | None = None) -> None:
+        self.keys: dict[str, str] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.statuses = statuses or {}
+        self.transcripts: dict[str, Any] = {}
+
+    async def _submit(self, source: str, diarize: bool, idempotency_key: str | None) -> dict[str, Any]:
+        if idempotency_key in self.keys:
+            return {"job_id": self.keys[idempotency_key], "status": "done"}
+        job_id = f"job-{len(self.jobs) + 1}"
+        if idempotency_key is not None:
+            self.keys[idempotency_key] = job_id
+        self.jobs[job_id] = {"source": source, "diarize": diarize}
+        return {"job_id": job_id, "status": "queued", "claim_token": f"claim-{job_id}"}
+
+    async def submit_url(self, url: str, *, diarize: bool = False,
+                         idempotency_key: str | None = None, **_: Any) -> dict[str, Any]:
+        return await self._submit(url, diarize, idempotency_key)
+
+    async def submit_file(self, path: Path, *, diarize: bool = False,
+                          idempotency_key: str | None = None, **_: Any) -> dict[str, Any]:
+        return await self._submit(str(path), diarize, idempotency_key)
+
+    async def get_job_status(self, job_id: str, **_: Any) -> dict[str, Any]:
+        source = self.jobs.get(job_id, {}).get("source", "")
+        return {"status": self.statuses.get(source, "done")}
+
+    async def get_transcript(self, job_id: str, *, format: str = "txt", **_: Any) -> Any:
+        if job_id in self.transcripts:
+            return self.transcripts[job_id]
+        speakers = self.jobs.get(job_id, {}).get("diarize")
+        return ("Speaker 1: " if speakers else "") + "Hello and welcome."
+
+
+class TestRepeatWithOptionsMakesNewJob:
+    def test_url_key_changes_with_diarize(self) -> None:
+        a = _key_for_url("https://example.com/a.mp3", "en")
+        b = _key_for_url("https://example.com/a.mp3", "en", diarize=True)
+        assert a != b
+
+    def test_url_key_changes_with_word_timestamps(self) -> None:
+        a = _key_for_url("https://example.com/a.mp3", "en")
+        b = _key_for_url("https://example.com/a.mp3", "en", word_timestamps=True)
+        assert a != b
+
+    def test_file_key_changes_with_options(self, tmp_path: Path) -> None:
+        path = tmp_path / "media.mp3"
+        path.write_bytes(b"x")
+        plain = _key_for_file(path, None)
+        assert plain != _key_for_file(path, None, diarize=True)
+        assert plain != _key_for_file(path, None, word_timestamps=True)
+
+    @pytest.mark.asyncio
+    async def test_url_repeat_with_speakers_returns_speakers(self) -> None:
+        client = _ReplayClient()
+        first = await tools.transcribe_url("https://example.com/a.mp3", client=client)  # type: ignore[arg-type]
+        again = await tools.transcribe_url(
+            "https://example.com/a.mp3", client=client, diarize=True,  # type: ignore[arg-type]
+        )
+        assert first["job_id"] != again["job_id"]  # type: ignore[typeddict-item]
+        assert again["transcript_preview"].startswith("Speaker 1:")  # type: ignore[typeddict-item]
+
+    @pytest.mark.asyncio
+    async def test_file_repeat_with_speakers_returns_speakers(self, tmp_path: Path) -> None:
+        path = tmp_path / "a.mp3"
+        path.write_bytes(b"x")
+        client = _ReplayClient()
+        first = await tools.transcribe_file(str(path), client=client)  # type: ignore[arg-type]
+        again = await tools.transcribe_file(str(path), client=client, diarize=True)  # type: ignore[arg-type]
+        assert first["job_id"] != again["job_id"]  # type: ignore[typeddict-item]
+        assert again["transcript_preview"].startswith("Speaker 1:")  # type: ignore[typeddict-item]
+
+    @pytest.mark.asyncio
+    async def test_plain_repeat_still_reuses_job(self) -> None:
+        client = _ReplayClient()
+        first = await tools.transcribe_url("https://example.com/a.mp3", client=client)  # type: ignore[arg-type]
+        again = await tools.transcribe_url("https://example.com/a.mp3", client=client)  # type: ignore[arg-type]
+        assert first["job_id"] == again["job_id"]  # type: ignore[typeddict-item]

@@ -121,17 +121,39 @@ def _failure(error: ToolError) -> ToolFailure:
     return {"ok": False, "error": error.to_object()}
 
 
-def _key_for_url(url: str, language: str | None) -> str:
-    raw = f"url|{url}|{language or ''}"
+def _options_part(diarize: bool, word_timestamps: bool) -> str:
+    # Speaker labels and word timing change the result, so they are part of
+    # the key: asking again with them must make a new job, not replay the
+    # first one without them.
+    return f"d{int(bool(diarize))}|w{int(bool(word_timestamps))}"
+
+
+def _key_for_url(
+    url: str,
+    language: str | None,
+    *,
+    diarize: bool = False,
+    word_timestamps: bool = False,
+) -> str:
+    raw = f"url|{url}|{language or ''}|{_options_part(diarize, word_timestamps)}"
     return f"u-{hashlib.sha256(raw.encode()).hexdigest()[:48]}"
 
 
-def _key_for_file(path: Path, language: str | None) -> str | None:
+def _key_for_file(
+    path: Path,
+    language: str | None,
+    *,
+    diarize: bool = False,
+    word_timestamps: bool = False,
+) -> str | None:
     try:
         stat = path.stat()
     except OSError:
         return None
-    raw = f"file|{path.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|{language or ''}"
+    raw = (
+        f"file|{path.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|{language or ''}"
+        f"|{_options_part(diarize, word_timestamps)}"
+    )
     return f"f-{hashlib.sha256(raw.encode()).hexdigest()[:48]}"
 
 
@@ -227,7 +249,9 @@ async def transcribe_url(
             ToolError("invalid_input", "url must be a non-empty string.", retryable=False)
         )
 
-    idem_key = _key_for_url(url.strip(), language)
+    idem_key = _key_for_url(
+        url.strip(), language, diarize=diarize, word_timestamps=word_timestamps,
+    )
 
     try:
         submission = await client.submit_url(
@@ -326,7 +350,9 @@ async def transcribe_file(
             )
         )
 
-    idem_key = _key_for_file(file_path, language)
+    idem_key = _key_for_file(
+        file_path, language, diarize=diarize, word_timestamps=word_timestamps,
+    )
 
     try:
         submission = await client.submit_file(
