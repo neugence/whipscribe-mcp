@@ -1,5 +1,7 @@
 # whipscribe-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-neugence-whipscribe-mcp-286d68ae/badge.svg)](https://www.tensorblock.co/mcp/servers/github-neugence-whipscribe-mcp-286d68ae)
+
 mcp-name: io.github.neugence/whipscribe-mcp
 
 MCP server for [Whipscribe](https://whipscribe.com) — transcribe audio and video from a URL or local file via Claude Desktop, Claude Code, Cursor, Windsurf, or any MCP-compatible client.
